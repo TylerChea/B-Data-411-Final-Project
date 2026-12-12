@@ -1,0 +1,268 @@
+---
+title: "Exploring Facebook Friendship Networks: Community Detection and Key Connectors Between Social Groups"
+author: "Tyler Chea"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    theme: cosmo
+    highlight: tango
+    toc: true
+    toc_float: true
+    code_folding: show
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Summary of the Project
+
+With the growing popularity of social media, platforms such as Facebook have made it easier for people to establish and maintain relationships with friends and family, as well as those who share similar interests. Over time, these relationships can form distinct social groups. Understanding how these groups form and how individuals connect them provides insight into the structure of online social networks.
+
+In this project, I analyze one Facebook ego network from the Stanford SNAP Social Circles dataset, focusing on the 333 friends of a single Facebook user and the 2,519 friendships among them. My goal is to explore the community structure of this network and identify individuals who act as bridges between different social groups. Specifically, I investigate two questions: (1) How well does Louvain community detection identify groups that resemble the social circles manually created by the participant? (2) Which individuals serve as important connectors between different communities? Using R and the `igraph` package, I construct and visualize the friendship network, apply Louvain community detection, compare the detected communities with the participant's manually defined circles, and examine betweenness centrality to identify potential bridges between groups. The analysis identified 14 communities within the network, with a modularity score of 0.463. Comparisons with the participant's manually defined social circles showed varying levels of alignment with the detected communities. Betweenness centrality revealed two kinds of connectors: popular friends with many connections, and friends with very few connections but sit on many of the shortest paths between other friends.
+
+# Data and Setup
+
+```{r setup-packages}
+# Load iGraph for network analysis
+library(igraph)
+
+# Load RColorBrewer for community color palettes
+library(RColorBrewer)
+```
+
+**About the data.** The data come from the Facebook ego networks in the Stanford Large Network Dataset Collection (<https://snap.stanford.edu/data/ego-Facebook.html>). They were collected by Julian McAuley and Jure Leskovec for their 2012 paper "Learning to Discover Social Circles in Ego Networks." The researchers collected the data using a Facebook application and surveyed ten participants, asking each to manually identify the social circles within their personal friend networks. In total, the full dataset covers 4,039 users and 88,234 friendships. In this project I use the network of one participant (ego 0).
+
+- **Vertices:** the participant's Facebook friends (the "alters"). The participant is not included in the file.
+- **Edges:** friendships between two of those friends. The network is undirected because Facebook friendships are mutual.
+- **Circles:** A grouping created by the participant. A friend can belong to more than one circle. Circle names were anonymized.
+- **Limitation:** this is one person's network from a small survey sample, so the results do not describe Facebook as a whole.
+
+```{r load-data}
+# Read in the edge list
+FB_Links <- read.table("facebook/0.edges")
+
+# Create an undirected graph object
+FB_Graph <- graph_from_data_frame(FB_Links, directed = FALSE)
+
+# Remove duplicate edges and self-loops
+FB_Graph <- simplify(FB_Graph)
+
+# Read in the social circle data
+circle_lines <- readLines("facebook/0.circles")
+
+# Create an empty list to store the circles
+circles <- list()
+
+# Separate each line into a circle name and its members
+for (i in 1:length(circle_lines)) {
+  circle_data <- strsplit(circle_lines[i], "\t")[[1]]
+  circles[[circle_data[1]]] <- circle_data[-1]
+}
+
+# Inspect the network
+vcount(FB_Graph) # number of vertices
+ecount(FB_Graph) # number of edges
+length(circles)   # number of circles
+```
+
+# Network Visualization
+
+```{r communities}
+set.seed(411)
+louv <- cluster_louvain(FB_Graph)
+```
+
+```{r plot-communities, fig.width=12, fig.height=9, out.width="100%"}
+# Number of Louvain communities
+num_communities <- length(louv)
+
+# Create a color palette for each community
+# (brewer.pal only has 8 colors per palette, so two palettes are combined)
+colors <- c(brewer.pal(8, "Set2"), brewer.pal(8, "Dark2"))
+colors <- colors[1:num_communities]
+
+# Assign vertex colors based on community membership
+V(FB_Graph)$color <- colors[membership(louv)]
+
+# Generate a reproducible force-directed layout
+set.seed(411)
+layout_fr <- layout_with_fr(FB_Graph)
+
+# Plot the network
+plot(FB_Graph, layout = layout_fr,
+     vertex.color = V(FB_Graph)$color,
+     vertex.size = 5, 
+     vertex.label = NA,
+     edge.color = "grey80")
+
+title(main = "Facebook Ego Network 0: Friends Colored by Louvain Community",
+      cex.main = 1.8)
+
+# Add community legend
+legend("bottomleft",
+       legend = paste0("Community ", 1:num_communities," (n = ", sizes(louv), ")"),
+       pt.bg = colors, 
+       pch = 21, 
+       col = "grey30",
+       pt.cex = 2, 
+       cex = 1.1,
+       title = "Louvain Communities",
+       title.cex = 1.2,
+       bty = "n")
+```
+
+The plot shows each friend as a node, colored by the community Louvain assigned. The visualization shows 14 communities identified by the Louvain algorithm, with each color representing a different community. The network contains several distinct clusters, although some groups appear more closely connected to one another than others. This suggests that friendships are not distributed randomly throughout the network and that individuals tend to form more closely connected social groups. This makes sense when we think about how Facebook tends to suggest mutual friends for suggested friends.
+
+# Analysis
+
+## Overall structure
+
+```{r structure}
+# Network density
+net_density <- edge_density(FB_Graph)
+
+# Global transitivity
+net_transitivity <- transitivity(FB_Graph, type = "global")
+
+# Number of connected components and their sizes
+num_components <- components(FB_Graph)$no
+comp_sizes <- sort(components(FB_Graph)$csize, decreasing = TRUE)
+
+# Average degree
+avg_degree <- mean(degree(FB_Graph))
+
+# Display network measures
+net_density
+net_transitivity
+num_components
+comp_sizes
+avg_degree
+```
+
+
+The network density is approximately `r round(net_density, 3)`, meaning that only `r round(100 * net_density, 2)`% of all possible friendships between individuals exist in this network. This indicates that the network is relatively sparse, even though individuals have an average of approximately `r round(avg_degree)` direct friendships. The global transitivity is approximately `r round(net_transitivity, 3)`, which is about `r round(net_transitivity / net_density, 1)` times the density. In a random network with the same density, transitivity would be close to the density, so this gap suggests that friends of the same person are much more likely than chance to know each other, and that friendships tend to form smaller, interconnected groups. Finally, the network contains `r num_components` connected components, meaning that not all individuals are connected through a path of friendships. One component holds `r comp_sizes[1]` friends, and the remaining components contain only `r paste(comp_sizes[-1], collapse = ", ")` friends showing that they relatively limited connection to the rest of the friend group and are only mainly connected to the ego. 
+
+## Communities
+
+```{r community-summary}
+# Calculate modularity
+modularity(louv)
+
+# Number of communities
+length(louv)
+
+# Community membership for each vertex
+membership(louv)
+
+# Number of vertices in each community
+sizes(louv)
+```
+
+The Louvain algorithm identified 14 communities within the network, with a modularity score of approximately 0.463. This suggests a fairly distinct community structure, meaning that individuals generally have more connections within their assigned communities than between different communities. However, the community sizes vary considerably. The largest community contains 85 individuals, while several smaller communities contain only two or three individuals. The smallest communities are the disconnected components described above, which have no friendships linking them to the rest of the network. This means the network is not divided into equally sized social groups, but instead contains a few larger communities alongside several tiny, separate pieces.
+
+## Do the communities match the participant's circles?
+
+For each circle with at least 5 members, this measures the share of its members that landed in the same Louvain community.
+
+```{r compare-circles}
+# Compare manual circles with Louvain communities
+memb <- membership(louv)
+
+for (nm in names(circles)) {
+
+  # Identify circle members present in the network
+  members <- circles[[nm]][circles[[nm]] %in% V(FB_Graph)$name]
+
+  # Only include circles with at least five members
+  if (length(members) >= 5) {
+
+    # Count the number of members in each community
+    counts <- table(memb[members])
+
+    # Calculate the percentage in the largest community
+    share <- round(100 * max(counts) / length(members))
+
+    # Display the results
+    cat(nm, "| size:", length(members),
+        "| % in one community:", share, "\n")
+  }
+}
+```
+
+The comparison between manually defined social circles and Louvain communities revealed varying levels of alignment. Some circles closely matched a detected community, such as circle 19, where 92% of its members were assigned to the same community, and circle 6, where the alignment was 89%. However, other circles had much lower alignment, such as circle 0 at 32% and circle 11 at 37%. Circle 15 was particularly interesting because it contained 131 members, yet only 42% were assigned to its most common community.
+
+These differences suggest that friendship connections can help identify some of the participant's social groups, but do not perfectly reproduce all manually defined circles. There are several possible explanations. First, individuals can belong to overlapping social circles, while Louvain assigns each individual to only one community. Second, because these circles were created based on the ego's perspective of their friend groups, a method that only sees friendship ties would not be able to replicate something so personal. Finally, Louvain involves some randomness, so a different random seed could produce somewhat different communities.
+
+## Which friends act as bridges?
+
+Betweenness centrality counts how often a friend lies on the shortest path between two other friends. Friends with high betweenness connect parts of the network that would otherwise be far apart.
+
+```{r betweenness}
+# Calculate betweenness centrality
+between <- betweenness(FB_Graph, directed = FALSE, normalized = FALSE)
+
+# Identify the ten vertices with the highest betweenness
+top_n <- min(10, length(between))
+top_betw <- names(sort(between, decreasing = TRUE))[1:top_n]
+
+# Calculate degree for each vertex
+deg <- degree(FB_Graph)
+
+# Create a data frame containing the top connectors
+betw_dat <- data.frame(
+  Friend = top_betw,
+  Betweenness = round(between[top_betw], 1),
+  Degree = deg[top_betw],
+  Community = memb[top_betw]
+)
+
+# Display the results
+betw_dat
+```
+
+The table identifies the ten individuals with the highest betweenness centrality and compares their scores with their number of direct friendships and their assigned community. The top ten come from `r length(unique(betw_dat$Community))` different communities, so the most important connectors are spread across several groups rather than concentrated in one.
+
+The results show two kinds of connectors. Friends 277, 25, and 119 are well-connected hubs, with 64, 68, and 61 direct friendships compared with an average of about 15. Friends 175, 19, and 23, however, have typical numbers of friends (16, 15, and 16) and yet rank second, third, and fourth in betweenness. Friends 152 and 230 are the most striking cases, with only 4 and 8 direct friendships but betweenness scores of about 2,826 and 2,632. These friends do not have many connections, but the few they have link separate groups, so many shortest paths pass through them. In fact, the friends with the most connections overall (such as friends 56 and 67, with 77 and 75 friends) do not appear in the top ten for betweenness at all. Taken together, this shows that having many direct connections does not necessarily mean a high betweenness score, and the reverse is also true: a friend's position within the network can be just as important as the number of friendships they maintain.
+
+# Visualizing Key Connectors
+
+The network plot below labels the ten highest-betweenness friends and enlarges their nodes, so their positions relative to the communities can be seen directly.
+
+```{r plot-brokers, fig.width=12, fig.height=9, out.width="100%"}
+# Identify the top ten brokers
+is_top <- V(FB_Graph)$name %in% betw_dat$Friend
+
+plot(FB_Graph, layout = layout_fr,
+     vertex.color = colors[membership(louv)],
+     vertex.size = ifelse(is_top, 12, 4),
+     vertex.frame.color = ifelse(is_top, "black", NA),
+     vertex.label = ifelse(is_top, V(FB_Graph)$name, NA),
+     vertex.label.color = "black",
+     vertex.label.cex = 1,
+     edge.color = "grey85")
+
+title(main = "Top 10 Friends by Betweenness (Labeled)", cex.main = 1.8)
+
+legend("bottomleft",
+       legend = paste0("Community ", 1:num_communities,
+                       " (n = ", sizes(louv), ")"),
+       pt.bg = colors, pch = 21, col = "grey30",
+       pt.cex = 2, cex = 1.1,
+       title = "Louvain communities", title.cex = 1.2,
+       bty = "n")
+```
+
+The labeled, enlarged nodes show where the highest-betweenness friends sit in the network. It is a bit difficult to see the nodes with the higher degrees such as friends 119, 277, 40, 25, and 339. However, the level of betweenness is best seen when looking at nodes such as friends 152 or 230, which appear to link two different communities. 
+
+# Conclusion
+
+This project explored the community structure of a Facebook friendship network and investigated which individuals acted as potential bridges between different social groups. Using Louvain community detection, I identified 14 communities within the network, with a modularity score of approximately 0.463. Comparing these communities with the participant's manually defined social circles revealed varying levels of alignment. While some circles closely matched detected communities, others were distributed across multiple communities. This suggests that friendship connections alone can help identify social groups, but may not fully capture how individuals personally organize their relationships, since circles can overlap and can be based on things other than who knows whom.
+
+Betweenness centrality also helped identify individuals who played important roles in connecting different parts of the network. Some of these connectors were well-connected hubs, while others had few connections. For example, friend 152 had only 4 direct connections but ranked in the top ten for betweenness, and friend 175 ranked second with a typical number of friends. This highlights how an individual's importance within a social network is not determined solely by the number of connections they have, but also by their position relative to other individuals.
+
+There are several limitations to this analysis. It relies on a single participant's network, and Louvain cannot identify overlapping communities. The participant (the ego) is also excluded from the analyzed network, so paths that would have run through the participant are missing, which may raise the betweenness of some friends. In addition, a few friends are connected to the participant but to no other friends, so they do not appear in the network at all. Future research could expand this analysis to the remaining nine Facebook ego networks, compare different community detection algorithms, or use a method that allows overlapping communities to investigate how consistently social groups can be identified.
+
+# Data Source
+
+McAuley, J., & Leskovec, J. (2012). Learning to discover social circles in ego networks. Advances in Neural Information Processing Systems, 25. Dataset: <https://snap.stanford.edu/data/ego-Facebook.html>
